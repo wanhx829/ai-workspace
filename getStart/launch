@@ -1,0 +1,27 @@
+#!/bin/sh
+set -eu
+
+usage() {
+    printf '用法：%s codex|grok [客户端参数...]\n' "$0"
+}
+
+case "${1-}" in
+    -h|--help) usage; exit 0 ;;
+    codex|grok) client=$1; shift ;;
+    *) usage >&2; exit 2 ;;
+esac
+
+script_path=$(realpath -- "$0")
+workspace=$(CDPATH= cd -P "$(dirname -- "$script_path")/.." && pwd -P)
+origin=$(pwd -P)
+
+case "$origin" in
+    "$workspace"|"$workspace"/*) ;;
+    *)
+        printf '请在 %s 或其子目录运行此入口。\n' "$workspace" >&2
+        exit 2
+        ;;
+esac
+
+cd "$workspace"
+exec "$client" "$@"

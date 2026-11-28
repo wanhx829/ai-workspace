@@ -1,0 +1,74 @@
+#!/usr/bin/env python3
+"""Connect a nested Git checkout to shared local agent resources."""
+import argparse
+import fcntl
+import os
+from pathlib import Path
+import subprocess
+import sys
+
+WORKSPACE = Path(__file__).resolve().parents[1]
+
+
+def connect(start, apply):
+    start = start.resolve(strict=True)
+    if not start.is_dir() or not start.is_relative_to(WORKSPACE):
+        raise ValueError("请选择 工作区内的子仓库目录")
+    git = subprocess.run(["git", "-C", str(start), "rev-parse", "--show-toplevel"],
+                         capture_output=True, text=True)
+    if git.returncode:
+        raise ValueError("当前目录不属于可识别的 Git 工作树")
+    root = Path(git.stdout.rstrip("\n")).resolve(strict=True)
+    if root == WORKSPACE or not root.is_relative_to(WORKSPACE) or not start.is_relative_to(root):
+        raise ValueError("目标必须是 工作区中独立的子仓库")
+    skill = WORKSPACE / "getStart"
+    shared_rules = WORKSPACE / "AGENTS.md"
+    catalog = WORKSPACE / "CATALOG.md"
+    if not all(path.is_file() for path in (shared_rules, catalog, skill / "SKILL.md")):
+        raise ValueError("工作区规则、能力目录或技能源码缺失")
+    directory = root / ".agents" / "skills"
+    for path in (directory.parent, directory):
+        if path.is_symlink() or (path.exists() and not path.is_dir()):
+            raise ValueError(f"接入路径冲突 {path}")
+    link = directory / "get-start"
+    linked = link.is_symlink() and link.resolve() == skill
+    if not linked and (link.is_symlink() or link.exists()):
+        raise ValueError(f"已有其他 get-start，请核对 {link}")
+    rules = root / "AGENTS.md"
+    if rules.is_symlink() or (rules.exists() and not rules.is_file()):
+        raise ValueError(f"规则入口冲突 {rules}")
+    workspace_relative = Path(os.path.relpath(WORKSPACE, root)).as_posix()
+    pointer = (
+        "使用工作区公共能力时，先读取 "
+        f"[工作区规则]({workspace_relative}/AGENTS.md) 和 "
+        f"[能力目录]({workspace_relative}/CATALOG.md)。"
+    )
+    original = rules.read_bytes() if rules.exists() else b""
+    exists = pointer in original.decode("utf-8-sig").splitlines()
+    print(f"项目 {root}\nget-start {'已接入' if linked else '添加链接'}\nAGENTS.md {'已有公共规则入口' if exists else '追加公共规则入口'}")
+    if apply:
+        if not linked:
+            directory.mkdir(parents=True, exist_ok=True)
+            try:
+                link.symlink_to(os.path.relpath(skill, directory))
+            except FileExistsError:
+                if not link.is_symlink() or link.resolve() != skill:
+                    raise
+        if not exists:
+            with rules.open("a+b") as file:
+                fcntl.flock(file, fcntl.LOCK_EX)
+                file.seek(0)
+                content = file.read()
+                if pointer not in content.decode("utf-8-sig").splitlines():
+                    newline = b"\r\n" if b"\r\n" in content else b"\n"
+                    file.write((newline if content else b"") + pointer.encode() + newline)
+
+
+parser = argparse.ArgumentParser(description="预览子仓库的公共技能与规则接入")
+parser.add_argument("path", nargs="?", default=Path.cwd(), type=Path)
+parser.add_argument("--apply", action="store_true", help="执行接入")
+args = parser.parse_args()
+try:
+    connect(args.path, args.apply)
+except (OSError, ValueError, RuntimeError) as error:
+    sys.exit(f"接入失败：{error}")
